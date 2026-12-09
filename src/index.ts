@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import './axios'
 import { Command, program } from 'commander'
 import dotenv from 'dotenv'
 import 'dotenv/config'
