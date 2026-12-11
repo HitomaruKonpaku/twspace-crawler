@@ -6,10 +6,15 @@ services:
     restart: always
     environment:
       NO_COLOR: 1
-      LOG_LEVEL: debug # debug/verbose/info
+      LOG_LEVEL: verbose # debug/verbose/info
       TWITTER_AUTH_TOKEN:
       TWITTER_CSRF_TOKEN:
     volumes:
       - ./config.yaml:/app/config.yaml
       - ./logs:/app/logs
       - ./download:/app/download
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
