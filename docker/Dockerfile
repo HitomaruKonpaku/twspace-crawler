@@ -71,7 +71,6 @@ FROM runtime-base AS release
 WORKDIR /app
 
 ENV NODE_ENV=production
-ENV NODE_OPTIONS="--max-old-space-size=512"
 
 COPY package.json ./
 COPY --from=deps /out/prod_modules ./node_modules
