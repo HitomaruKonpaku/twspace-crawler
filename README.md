@@ -27,7 +27,7 @@
 
 ## Env
 
-File logging into `logs/` (`<env>.YYMMDD.log`, `<env>.YYMMDD_error.log`, `spaces.jsonl`, and `spaces.raw.jsonl`) rotates with bounded sizes, retention limits, gzip compression on daily logs, and truncated metadata by default. [example/docker-compose.yaml](./example/docker-compose.yaml) also caps Docker `json-file` stdout logs (`10m` × `3`).
+File logging into `logs/` (`<env>.YYMMDD.log` and `<env>.YYMMDD_error.log`) rotates by size with gzip archiving enabled by default without deleting old files. Retention caps (`LOG_MAX_FILES`, `LOG_ERROR_MAX_FILES`), metadata truncation (`LOG_META_MAX_LENGTH`), `spaces.jsonl`/`spaces.raw.jsonl` rotation, and Docker `json-file` log caps in [example/docker-compose.yaml](./example/docker-compose.yaml) are opt-in and disabled unless set. Note that `--env` reloads log levels (`LOG_LEVEL`, `LOG_CONSOLE_LEVEL`, `LOG_FILE_LEVEL`) and `LOG_META_MAX_LENGTH`; other `LOG_*` options are read at startup.
 
 | Name | Default | Desc |
 | - | - | - |
@@ -42,17 +42,17 @@ File logging into `logs/` (`<env>.YYMMDD.log`, `<env>.YYMMDD_error.log`, `spaces
 | `LOG_FILE_ENABLED` | `true` | Set `false` for stdout-only logging (no log files written) |
 | `LOG_DIR` | `./logs` | Directory for log and audit files |
 | `LOG_DATE_PATTERN` | `YYMMDD` | Date pattern for daily rotation |
-| `LOG_MAX_SIZE` | `10m` | Max main log size before rotating (`k`/`m`/`g` or bytes) |
-| `LOG_MAX_FILES` | `14` | Max main log files to keep (count e.g. `14`, or days e.g. `14d`) |
-| `LOG_ERROR_MAX_SIZE` | `5m` | Max error log size before rotating |
-| `LOG_ERROR_MAX_FILES` | `7` | Max error log files to keep (count or days) |
+| `LOG_MAX_SIZE` | `10m` | Max main log size before rotating (`k`/`m`/`g`, bytes, or `0`/`unlimited` to disable) |
+| `LOG_MAX_FILES` | `unlimited` | Optional max main log files to keep (count e.g. `14`, or days e.g. `14d`) |
+| `LOG_ERROR_MAX_SIZE` | `5m` | Max error log size before rotating (`k`/`m`/`g`, bytes, or `0`/`unlimited` to disable) |
+| `LOG_ERROR_MAX_FILES` | `unlimited` | Optional max error log files to keep (count or days) |
 | `LOG_ZIP_ARCHIVE` | `true` | Gzip-compress rotated daily log files |
-| `LOG_META_MAX_LENGTH` | `2048` | Max serialized metadata characters per log entry |
-| `LOG_SPACE_MAX_SIZE` | `10m` | Max `spaces.jsonl` size before rotating (`k`/`m`/`g` or bytes) |
-| `LOG_SPACE_MAX_FILES` | `5` | Max rotated `spaces.jsonl` files to keep |
+| `LOG_META_MAX_LENGTH` | `unlimited` | Optional max serialized metadata characters per log entry |
+| `LOG_SPACE_MAX_SIZE` | `unlimited` | Optional max `spaces.jsonl` size before rotating (`k`/`m`/`g` or bytes) |
+| `LOG_SPACE_MAX_FILES` | `unlimited` | Optional max rotated `spaces.jsonl` files to keep (requires `LOG_SPACE_MAX_SIZE`) |
 | `LOG_SPACE_RAW_ENABLED` | `true` | Set `false` to disable writing `spaces.raw.jsonl` |
-| `LOG_SPACE_RAW_MAX_SIZE` | `10m` | Max `spaces.raw.jsonl` size before rotating (`k`/`m`/`g` or bytes) |
-| `LOG_SPACE_RAW_MAX_FILES` | `3` | Max rotated `spaces.raw.jsonl` files to keep |
+| `LOG_SPACE_RAW_MAX_SIZE` | `unlimited` | Optional max `spaces.raw.jsonl` size before rotating (`k`/`m`/`g` or bytes) |
+| `LOG_SPACE_RAW_MAX_FILES` | `unlimited` | Optional max rotated `spaces.raw.jsonl` files to keep (requires `LOG_SPACE_RAW_MAX_SIZE`) |
 
 ## Docker
 

@@ -5,16 +5,9 @@ import DailyRotateFile from 'winston-daily-rotate-file'
 import {
   LOGGER_DATE_PATTERN,
   LOGGER_DIR,
-  LOGGER_ERROR_MAX_FILES,
   LOGGER_ERROR_MAX_SIZE,
   LOGGER_LEVEL,
-  LOGGER_MAX_FILES,
   LOGGER_MAX_SIZE,
-  LOGGER_META_MAX_LENGTH,
-  LOGGER_SPACE_MAX_FILES,
-  LOGGER_SPACE_MAX_SIZE,
-  LOGGER_SPACE_RAW_MAX_FILES,
-  LOGGER_SPACE_RAW_MAX_SIZE,
   LOGGER_ZIP_ARCHIVE,
 } from './constants/logger.constant'
 
@@ -30,6 +23,7 @@ const VALID_LOG_LEVELS = new Set([
 
 const TRUTHY_VALUES = new Set(['true', '1', 'yes', 'on'])
 const FALSY_VALUES = new Set(['false', '0', 'no', 'off'])
+const UNLIMITED_VALUES = new Set(['0', 'none', 'unlimited', 'off', 'false'])
 
 const SIZE_MULTIPLIERS: Record<string, number> = {
   k: 1024,
@@ -42,8 +36,8 @@ interface RotateTransportOptions {
   dirname: string
   filename: string
   datePattern: string
-  maxSize: string | number
-  maxFiles: string | number
+  maxSize?: string | number
+  maxFiles?: string | number
   zippedArchive: boolean
   auditFile: string
 }
@@ -53,9 +47,7 @@ interface JsonlLoggerOptions {
   dirname: string
   filename: string
   maxSizeEnv: string | undefined
-  defaultMaxSize: string
   maxFilesEnv: string | undefined
-  defaultMaxFiles: number
 }
 
 function parseLogLevel(value: string | undefined, fallback: string): string {
@@ -87,10 +79,16 @@ function normalizeSizeUnit(value: string | undefined): string {
     .replace(/(kb|mb|gb)$/, (unit) => unit[0])
 }
 
-function parseMaxSize(value: string | undefined, fallback: string | number): string | number {
+function parseOptionalMaxSize(
+  value: string | undefined,
+  fallback?: string | number,
+): string | number | undefined {
   const normalized = normalizeSizeUnit(value)
   if (!normalized) {
     return fallback
+  }
+  if (UNLIMITED_VALUES.has(normalized)) {
+    return undefined
   }
   if (/^\d+[kmg]$/.test(normalized) && Number(normalized.slice(0, -1)) > 0) {
     return normalized
@@ -104,27 +102,27 @@ function parseMaxSize(value: string | undefined, fallback: string | number): str
   return fallback
 }
 
-function parseSizeBytes(value: string | undefined, fallbackBytes: number): number {
+function parseOptionalSizeBytes(value: string | undefined): number | undefined {
   const normalized = normalizeSizeUnit(value)
-  if (!normalized) {
-    return fallbackBytes
+  if (!normalized || UNLIMITED_VALUES.has(normalized)) {
+    return undefined
   }
   const match = /^(\d+)([kmg])?$/.exec(normalized)
   if (!match) {
-    return fallbackBytes
+    return undefined
   }
   const amount = Number(match[1])
   if (!Number.isFinite(amount) || amount <= 0) {
-    return fallbackBytes
+    return undefined
   }
   const multiplier = match[2] ? SIZE_MULTIPLIERS[match[2]] : 1
   return amount * multiplier
 }
 
-function parseMaxFiles(value: string | undefined, fallback: string | number): string | number {
+function parseOptionalMaxFiles(value: string | undefined): string | number | undefined {
   const normalized = value?.trim().toLowerCase()
-  if (!normalized) {
-    return fallback
+  if (!normalized || UNLIMITED_VALUES.has(normalized)) {
+    return undefined
   }
   if (/^\d+d$/.test(normalized) && Number(normalized.slice(0, -1)) > 0) {
     return normalized
@@ -135,22 +133,22 @@ function parseMaxFiles(value: string | undefined, fallback: string | number): st
       return count
     }
   }
-  return fallback
+  return undefined
 }
 
-function parsePositiveInt(value: string | undefined, fallback: number): number {
-  const normalized = value?.trim()
-  if (!normalized) {
-    return fallback
+function parseOptionalPositiveInt(value: string | undefined): number | undefined {
+  const normalized = value?.trim().toLowerCase()
+  if (!normalized || UNLIMITED_VALUES.has(normalized)) {
+    return undefined
   }
   const parsed = Number(normalized)
   if (Number.isInteger(parsed) && parsed > 0) {
     return parsed
   }
-  return fallback
+  return undefined
 }
 
-let metaMaxLength = parsePositiveInt(process.env.LOG_META_MAX_LENGTH, LOGGER_META_MAX_LENGTH)
+let metaMaxLength: number | undefined = parseOptionalPositiveInt(process.env.LOG_META_MAX_LENGTH)
 let debugConsoleForced = false
 
 function safeJsonStringify(
@@ -248,8 +246,8 @@ function createRotateTransport(options: RotateTransportOptions): DailyRotateFile
     datePattern: options.datePattern,
     dirname: options.dirname,
     filename: options.filename,
-    maxSize: options.maxSize,
-    maxFiles: options.maxFiles,
+    ...(options.maxSize !== undefined ? { maxSize: options.maxSize } : {}),
+    ...(options.maxFiles !== undefined ? { maxFiles: options.maxFiles } : {}),
     zippedArchive: options.zippedArchive,
     auditFile: options.auditFile,
   })
@@ -261,13 +259,14 @@ function createJsonlLogger(options: JsonlLoggerOptions): winston.Logger {
   const transportsList: winston.transport[] = []
   if (options.enabled) {
     try {
-      const defaultBytes = parseSizeBytes(options.defaultMaxSize, 10 * 1024 * 1024)
+      const maxsize = parseOptionalSizeBytes(options.maxSizeEnv)
+      const maxFiles = maxsize !== undefined ? parseOptionalPositiveInt(options.maxFilesEnv) : undefined
       const transport = new winston.transports.File({
         dirname: options.dirname,
         filename: options.filename,
-        maxsize: parseSizeBytes(options.maxSizeEnv, defaultBytes),
-        maxFiles: parsePositiveInt(options.maxFilesEnv, options.defaultMaxFiles),
-        tailable: true,
+        ...(maxsize !== undefined ? { maxsize } : {}),
+        // winston's tailable mode stalls rotation when maxFiles is unset
+        ...(maxFiles !== undefined ? { maxFiles, tailable: true } : {}),
       })
       attachStreamErrorHandler(transport)
       transportsList.push(transport)
@@ -324,8 +323,8 @@ if (fileDirReady) {
       dirname: logDir,
       filename: `${envName}.%DATE%.log`,
       datePattern,
-      maxSize: parseMaxSize(process.env.LOG_MAX_SIZE, LOGGER_MAX_SIZE),
-      maxFiles: parseMaxFiles(process.env.LOG_MAX_FILES, LOGGER_MAX_FILES),
+      maxSize: parseOptionalMaxSize(process.env.LOG_MAX_SIZE, LOGGER_MAX_SIZE),
+      maxFiles: parseOptionalMaxFiles(process.env.LOG_MAX_FILES),
       zippedArchive,
       auditFile: path.join(logDir, `.${envName}-audit.json`),
     })
@@ -335,8 +334,8 @@ if (fileDirReady) {
       dirname: logDir,
       filename: `${envName}.%DATE%_error.log`,
       datePattern,
-      maxSize: parseMaxSize(process.env.LOG_ERROR_MAX_SIZE, LOGGER_ERROR_MAX_SIZE),
-      maxFiles: parseMaxFiles(process.env.LOG_ERROR_MAX_FILES, LOGGER_ERROR_MAX_FILES),
+      maxSize: parseOptionalMaxSize(process.env.LOG_ERROR_MAX_SIZE, LOGGER_ERROR_MAX_SIZE),
+      maxFiles: parseOptionalMaxFiles(process.env.LOG_ERROR_MAX_FILES),
       zippedArchive,
       auditFile: path.join(logDir, `.${envName}_error-audit.json`),
     })
@@ -372,9 +371,7 @@ const spaceLogger = createJsonlLogger({
   dirname: logDir,
   filename: 'spaces.jsonl',
   maxSizeEnv: process.env.LOG_SPACE_MAX_SIZE,
-  defaultMaxSize: LOGGER_SPACE_MAX_SIZE,
   maxFilesEnv: process.env.LOG_SPACE_MAX_FILES,
-  defaultMaxFiles: LOGGER_SPACE_MAX_FILES,
 })
 
 const spaceRawLogger = createJsonlLogger({
@@ -382,9 +379,7 @@ const spaceRawLogger = createJsonlLogger({
   dirname: logDir,
   filename: 'spaces.raw.jsonl',
   maxSizeEnv: process.env.LOG_SPACE_RAW_MAX_SIZE,
-  defaultMaxSize: LOGGER_SPACE_RAW_MAX_SIZE,
   maxFilesEnv: process.env.LOG_SPACE_RAW_MAX_FILES,
-  defaultMaxFiles: LOGGER_SPACE_RAW_MAX_FILES,
 })
 
 function toggleDebugConsole() {
@@ -393,7 +388,7 @@ function toggleDebugConsole() {
 }
 
 function reloadLoggerLevels() {
-  metaMaxLength = parsePositiveInt(process.env.LOG_META_MAX_LENGTH, LOGGER_META_MAX_LENGTH)
+  metaMaxLength = parseOptionalPositiveInt(process.env.LOG_META_MAX_LENGTH)
   if (!debugConsoleForced) {
     consoleTransport.level = getConsoleLevel()
   }

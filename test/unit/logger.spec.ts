@@ -136,8 +136,6 @@ describe('bounded logger', () => {
 
     const files = fs.readdirSync(logDir)
     expect(files.some((name) => name.includes('_all.log'))).toBe(false)
-    expect(files).toContain('.production-audit.json')
-    expect(files).toContain('.production_error-audit.json')
 
     const mainLog = files.find((name) => /^production\.\d+\.log$/.test(name))!
     const errLog = files.find((name) => /^production\.\d+_error\.log$/.test(name))!
@@ -158,7 +156,33 @@ describe('bounded logger', () => {
     expect(errContent).not.toContain('hello-child')
   })
 
-  it('rotates, gzips, and enforces maxFiles on daily logs including numeric byte sizes', async () => {
+  it('keeps rotated daily logs without deleting by default, and enforces maxFiles when explicitly set', async () => {
+    const unlimitedDir = createTempDir()
+    const unlimitedMod = loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: unlimitedDir,
+      LOG_MAX_SIZE: '1k',
+      LOG_ZIP_ARCHIVE: 'true',
+    })
+    silenceConsoleTransport(unlimitedMod)
+
+    const padding = 'x'.repeat(240)
+    for (let batch = 0; batch < 10; batch += 1) {
+      for (let item = 0; item < 4; item += 1) {
+        unlimitedMod.logger.info(`unbounded-${batch}-${item} ${padding}`)
+      }
+      await waitMs(40)
+    }
+
+    await waitMs(250)
+    await flushAndClose(unlimitedMod)
+
+    const unlimitedAppFiles = fs.readdirSync(unlimitedDir)
+      .filter((name) => /^production\.\d+\.log(\.\d+)?(\.gz)?$/.test(name))
+    const unlimitedGzFiles = unlimitedAppFiles.filter((name) => name.endsWith('.gz'))
+    expect(unlimitedAppFiles.length).toBeGreaterThan(3)
+    expect(unlimitedGzFiles.length).toBeGreaterThanOrEqual(3)
+
     const logDir = createTempDir()
     const mod = loadLoggerModule({
       NODE_ENV: 'production',
@@ -169,7 +193,6 @@ describe('bounded logger', () => {
     })
     silenceConsoleTransport(mod)
 
-    const padding = 'x'.repeat(240)
     for (let batch = 0; batch < 10; batch += 1) {
       for (let item = 0; item < 4; item += 1) {
         mod.logger.info(`batch-${batch}-${item} ${padding}`)
@@ -181,6 +204,7 @@ describe('bounded logger', () => {
     await flushAndClose(mod)
 
     const files = fs.readdirSync(logDir)
+    expect(files).toContain('.production-audit.json')
     const appFiles = files.filter((name) => /^production\.\d+\.log(\.\d+)?(\.gz)?$/.test(name))
     const gzFiles = appFiles.filter((name) => name.endsWith('.gz'))
 
@@ -188,7 +212,7 @@ describe('bounded logger', () => {
     expect(appFiles.length).toBeLessThanOrEqual(3)
     expect(gzFiles.length).toBeGreaterThanOrEqual(1)
 
-    // Verify numeric byte string parsing and invalid env fallback
+    // Verify numeric byte string parsing and invalid env fallback (no deletion/truncation on invalid opt-in values)
     const byteDir = createTempDir()
     const byteMod = loadLoggerModule({
       NODE_ENV: 'production',
@@ -210,7 +234,49 @@ describe('bounded logger', () => {
     expect(byteAppFiles.length).toBeGreaterThan(1)
   })
 
-  it('bounds spaces.jsonl and spaces.raw.jsonl rotation and supports disabling raw logs', async () => {
+  it('keeps spaces.jsonl and spaces.raw.jsonl unbounded by default, supports opt-in rotation, and supports disabling raw logs', async () => {
+    const defaultDir = createTempDir()
+    const defaultMod = loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: defaultDir,
+    })
+    silenceConsoleTransport(defaultMod)
+
+    for (let i = 0; i < 20; i += 1) {
+      defaultMod.spaceLogger.info({ id: `default-space-${i}`, title: 'a'.repeat(180) })
+      defaultMod.spaceRawLogger.info({ type: 'AudioSpaceById', seq: i, data: 'b'.repeat(220) })
+    }
+    await flushAndClose(defaultMod)
+
+    const defaultFiles = fs.readdirSync(defaultDir)
+    expect(defaultFiles.filter((name) => /^spaces\d*\.jsonl$/.test(name))).toEqual(['spaces.jsonl'])
+    expect(defaultFiles.filter((name) => /^spaces\.raw\d*\.jsonl$/.test(name))).toEqual(['spaces.raw.jsonl'])
+    expect(fs.readFileSync(path.join(defaultDir, 'spaces.jsonl'), 'utf8').trim().split('\n')).toHaveLength(20)
+    expect(fs.readFileSync(path.join(defaultDir, 'spaces.raw.jsonl'), 'utf8').trim().split('\n')).toHaveLength(20)
+
+    // Size-only opt-in rotates without deleting or stalling
+    const sizeOnlyDir = createTempDir()
+    const sizeOnlyMod = loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: sizeOnlyDir,
+      LOG_SPACE_MAX_SIZE: '500',
+    })
+    silenceConsoleTransport(sizeOnlyMod)
+
+    for (let i = 0; i < 12; i += 1) {
+      sizeOnlyMod.spaceLogger.info({ id: `size-only-${i}`, title: 'a'.repeat(180) })
+      await waitMs(25)
+    }
+    await waitMs(150)
+    await flushAndClose(sizeOnlyMod)
+
+    const sizeOnlyFiles = fs.readdirSync(sizeOnlyDir).filter((name) => /^spaces\d*\.jsonl$/.test(name))
+    expect(sizeOnlyFiles.length).toBeGreaterThan(1)
+    const totalSizeOnlyLines = sizeOnlyFiles.reduce((sum, file) => (
+      sum + fs.readFileSync(path.join(sizeOnlyDir, file), 'utf8').trim().split('\n').filter(Boolean).length
+    ), 0)
+    expect(totalSizeOnlyLines).toBe(12)
+
     const logDir = createTempDir()
     const mod = loadLoggerModule({
       NODE_ENV: 'production',
@@ -268,7 +334,24 @@ describe('bounded logger', () => {
     expect(noRawFiles.some((name) => name.startsWith('spaces.raw'))).toBe(false)
   })
 
-  it('safely serializes circular refs, BigInt, Error stacks, and truncates oversized metadata', async () => {
+  it('safely serializes circular refs, BigInt, Error stacks, keeps full metadata by default, and truncates only when LOG_META_MAX_LENGTH is set', async () => {
+    const fullDir = createTempDir()
+    const fullMod = loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: fullDir,
+    })
+    silenceConsoleTransport(fullMod)
+
+    const fullBlob = 'z'.repeat(4096)
+    fullMod.logger.info('full-meta-check', { blob: fullBlob })
+    await flushAndClose(fullMod)
+
+    const fullMainLog = fs.readdirSync(fullDir).find((name) => /^production\.\d+\.log$/.test(name))!
+    const fullContent = fs.readFileSync(path.join(fullDir, fullMainLog), 'utf8').trim()
+    expect(fullContent).not.toContain('...[truncated ')
+    const fullMetaJson = fullContent.split(' | ').slice(2).join(' | ')
+    expect(JSON.parse(fullMetaJson)).toEqual({ blob: fullBlob })
+
     const logDir = createTempDir()
     const mod = loadLoggerModule({
       NODE_ENV: 'production',
