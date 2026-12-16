@@ -6,7 +6,7 @@ import dotenv from 'dotenv'
 import 'dotenv/config'
 import { ccCommand } from './commands/cc.command'
 import { testCommand } from './commands/test.command'
-import { logger } from './logger'
+import { logger, reloadLoggerLevels } from './logger'
 import { configManager } from './modules/config-manager'
 import { checkFfmpeg } from './modules/ffmpeg-checker'
 import { mainManager } from './modules/main-manager'
@@ -25,6 +25,7 @@ import { Util } from './utils/util'
 function loadEnv(envPath?: string) {
   if (envPath) {
     dotenv.config({ path: envPath })
+    reloadLoggerLevels()
   }
 
   const charLimit = 4
