@@ -3,10 +3,10 @@
 # NODE BINARY SOURCE (target arch)
 FROM node:lts-alpine AS node-base
 
-# MINIMAL RUNTIME BASE (target arch — no npm/yarn/corepack/bash)
+# MINIMAL RUNTIME BASE (target arch — no npm/yarn/corepack)
 FROM alpine:latest AS runtime-base
 
-RUN apk add --no-cache libstdc++ libgcc libatomic tini ffmpeg
+RUN apk add --no-cache libstdc++ libgcc libatomic tini bash ffmpeg
 
 COPY --from=node-base /usr/local/bin/node /usr/local/bin/node
 
