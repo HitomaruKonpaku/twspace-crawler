@@ -6,7 +6,7 @@ services:
     restart: always
     environment:
       NO_COLOR: 1
-      LOG_LEVEL: verbose # debug/verbose/info
+      LOG_LEVEL: verbose # error/warn/info/verbose/debug/silly
       TWITTER_AUTH_TOKEN:
       TWITTER_CSRF_TOKEN:
     volumes:

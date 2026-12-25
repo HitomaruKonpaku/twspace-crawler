@@ -127,6 +127,14 @@ describe('bounded logger', () => {
     })
     silenceConsoleTransport(mod)
 
+    // Default: no size rotation, so gzip happens only on day change
+    const rotateTransports = mod.logger.transports.filter((t) => t.constructor?.name === 'DailyRotateFile') as any[]
+    expect(rotateTransports).toHaveLength(2)
+    rotateTransports.forEach((t) => {
+      expect(t.options.maxSize).toBeUndefined()
+      expect(t.options.zippedArchive).toBe(true)
+    })
+
     mod.logger.debug('debug-hidden', { secret: true })
     mod.logger.verbose('verbose-kept')
     mod.logger.child({ label: '[Test@1]' }).info('hello-child', { count: 2 })
@@ -387,7 +395,7 @@ describe('bounded logger', () => {
     expect(oversizedLine.length).toBeLessThan(400)
   })
 
-  it('disables file output with LOG_FILE_ENABLED=false and degrades cleanly when LOG_DIR is unwritable', async () => {
+  it('disables file output with LOG_FILE_ENABLED=false, and crashes when a log file cannot be written', async () => {
     const emptyDir = createTempDir()
     const disabledMod = loadLoggerModule({
       NODE_ENV: 'production',
@@ -409,19 +417,32 @@ describe('bounded logger', () => {
     const regularFileAsDir = path.join(blockingDir, 'not-a-directory')
     fs.writeFileSync(regularFileAsDir, 'occupied')
 
+    // Crash at start if the log dir cannot be created
+    expect(() => loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: regularFileAsDir,
+    })).toThrow()
+
+    // Crash if a log file cannot be written at runtime
+    const crashMod = loadLoggerModule({
+      NODE_ENV: 'production',
+      LOG_DIR: createTempDir(),
+    })
+    silenceConsoleTransport(crashMod)
     const stderrSpy = jest.spyOn(process.stderr, 'write').mockImplementation(() => true)
     try {
-      const degradedMod = loadLoggerModule({
-        NODE_ENV: 'production',
-        LOG_DIR: regularFileAsDir,
-      })
-      silenceConsoleTransport(degradedMod)
-      degradedMod.logger.info('fallback-console')
-      degradedMod.spaceLogger.info({ id: 'fallback' })
-      await flushAndClose(degradedMod)
+      const rotateTransport = crashMod.logger.transports.find((t) => t.constructor?.name === 'DailyRotateFile') as any
+      const spaceTransport = crashMod.spaceLogger.transports[0] as any
 
-      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining('[Logger] Failed to initialize file transports'))
-      expect(degradedMod.spaceLogger.silent).toBe(true)
+      // winston's File transport ignores errors of its file stream, so the logger hooks that stream too
+      crashMod.spaceLogger.info({ id: 'open-file' })
+      await waitMs(300)
+      expect(spaceTransport._dest).toBeDefined()
+      expect(() => spaceTransport._dest.emit('error', new Error('disk full space stream'))).toThrow('disk full space stream')
+
+      expect(() => rotateTransport.logStream.emit('error', new Error('disk full main'))).toThrow('disk full main')
+      expect(() => spaceTransport.emit('error', new Error('disk full space'))).toThrow('disk full space')
+      expect(stderrSpy).toHaveBeenCalledWith(expect.stringContaining('[Logger] File transport error: disk full main'))
     } finally {
       stderrSpy.mockRestore()
     }
@@ -468,6 +489,10 @@ describe('bounded logger', () => {
 
     const consoleTransport2 = mod2.logger.transports.find((t) => t.constructor?.name === 'Console')!
     expect(consoleTransport2.level).toBe('info')
+
+    // LOG_LEVEL sets the console and the main file
+    const fileTransport2 = mod2.logger.transports.find((t) => t.constructor?.name === 'DailyRotateFile' && t.level !== 'error')!
+    expect(fileTransport2.level).toBe('info')
 
     process.env.LOG_CONSOLE_LEVEL = 'warn'
     process.env.LOG_FILE_LEVEL = 'debug'

@@ -5,9 +5,7 @@ import DailyRotateFile from 'winston-daily-rotate-file'
 import {
   LOGGER_DATE_PATTERN,
   LOGGER_DIR,
-  LOGGER_ERROR_MAX_SIZE,
   LOGGER_LEVEL,
-  LOGGER_MAX_SIZE,
   LOGGER_ZIP_ARCHIVE,
 } from './constants/logger.constant'
 
@@ -230,8 +228,10 @@ function getFileLevel(): string {
 }
 
 function attachStreamErrorHandler(emitter: NodeJS.EventEmitter, stream?: NodeJS.EventEmitter | null) {
+  // Crash if a log file cannot be written, as before: never run without log files
   const onError = (error: Error) => {
     process.stderr.write(`[Logger] File transport error: ${error.message}\n`)
+    throw error
   }
   emitter.on('error', onError)
   if (stream) {
@@ -258,22 +258,26 @@ function createRotateTransport(options: RotateTransportOptions): DailyRotateFile
 function createJsonlLogger(options: JsonlLoggerOptions): winston.Logger {
   const transportsList: winston.transport[] = []
   if (options.enabled) {
-    try {
-      const maxsize = parseOptionalSizeBytes(options.maxSizeEnv)
-      const maxFiles = maxsize !== undefined ? parseOptionalPositiveInt(options.maxFilesEnv) : undefined
-      const transport = new winston.transports.File({
-        dirname: options.dirname,
-        filename: options.filename,
-        ...(maxsize !== undefined ? { maxsize } : {}),
-        // winston's tailable mode stalls rotation when maxFiles is unset
-        ...(maxFiles !== undefined ? { maxFiles, tailable: true } : {}),
-      })
-      attachStreamErrorHandler(transport)
-      transportsList.push(transport)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      process.stderr.write(`[Logger] Failed to initialize ${options.filename}: ${message}\n`)
+    const maxsize = parseOptionalSizeBytes(options.maxSizeEnv)
+    const maxFiles = maxsize !== undefined ? parseOptionalPositiveInt(options.maxFilesEnv) : undefined
+    const transport = new winston.transports.File({
+      dirname: options.dirname,
+      filename: options.filename,
+      ...(maxsize !== undefined ? { maxsize } : {}),
+      // winston's tailable mode stalls rotation when maxFiles is unset
+      ...(maxFiles !== undefined ? { maxFiles, tailable: true } : {}),
+    })
+    attachStreamErrorHandler(transport)
+    // winston's File transport ignores errors of its file stream (debug message only),
+    // so also listen on each file stream it opens, to crash as for the other log files
+    const fileTransport: any = transport
+    const createStream = fileTransport._createStream.bind(fileTransport)
+    fileTransport._createStream = (source: unknown) => {
+      const dest = createStream(source)
+      attachStreamErrorHandler(dest)
+      return dest
     }
+    transportsList.push(transport)
   }
 
   return winston.createLogger({
@@ -300,52 +304,39 @@ let appFileTransport: DailyRotateFile | null = null
 
 const logFileEnabled = parseBoolean(process.env.LOG_FILE_ENABLED, true)
 const logDir = process.env.LOG_DIR?.trim() || LOGGER_DIR
-let fileDirReady = false
 
 if (logFileEnabled) {
-  try {
-    mkdirSync(logDir, { recursive: true })
-    fileDirReady = true
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    process.stderr.write(`[Logger] Failed to initialize file transports: ${message}\n`)
-  }
-}
+  // Crash at start if the log dir cannot be created: never run without log files
+  mkdirSync(logDir, { recursive: true })
 
-if (fileDirReady) {
   const envName = process.env.NODE_ENV || 'dev'
   const datePattern = process.env.LOG_DATE_PATTERN?.trim() || LOGGER_DATE_PATTERN
   const zippedArchive = parseBoolean(process.env.LOG_ZIP_ARCHIVE, LOGGER_ZIP_ARCHIVE)
 
-  try {
-    appFileTransport = createRotateTransport({
-      level: getFileLevel(),
-      dirname: logDir,
-      filename: `${envName}.%DATE%.log`,
-      datePattern,
-      maxSize: parseOptionalMaxSize(process.env.LOG_MAX_SIZE, LOGGER_MAX_SIZE),
-      maxFiles: parseOptionalMaxFiles(process.env.LOG_MAX_FILES),
-      zippedArchive,
-      auditFile: path.join(logDir, `.${envName}-audit.json`),
-    })
+  appFileTransport = createRotateTransport({
+    level: getFileLevel(),
+    dirname: logDir,
+    filename: `${envName}.%DATE%.log`,
+    datePattern,
+    // No size rotation by default: one file per day, gzip only on day change
+    maxSize: parseOptionalMaxSize(process.env.LOG_MAX_SIZE),
+    maxFiles: parseOptionalMaxFiles(process.env.LOG_MAX_FILES),
+    zippedArchive,
+    auditFile: path.join(logDir, `.${envName}-audit.json`),
+  })
 
-    const errorFileTransport = createRotateTransport({
-      level: 'error',
-      dirname: logDir,
-      filename: `${envName}.%DATE%_error.log`,
-      datePattern,
-      maxSize: parseOptionalMaxSize(process.env.LOG_ERROR_MAX_SIZE, LOGGER_ERROR_MAX_SIZE),
-      maxFiles: parseOptionalMaxFiles(process.env.LOG_ERROR_MAX_FILES),
-      zippedArchive,
-      auditFile: path.join(logDir, `.${envName}_error-audit.json`),
-    })
+  const errorFileTransport = createRotateTransport({
+    level: 'error',
+    dirname: logDir,
+    filename: `${envName}.%DATE%_error.log`,
+    datePattern,
+    maxSize: parseOptionalMaxSize(process.env.LOG_ERROR_MAX_SIZE),
+    maxFiles: parseOptionalMaxFiles(process.env.LOG_ERROR_MAX_FILES),
+    zippedArchive,
+    auditFile: path.join(logDir, `.${envName}_error-audit.json`),
+  })
 
-    transports.push(appFileTransport, errorFileTransport)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    process.stderr.write(`[Logger] Failed to initialize rotating file transports: ${message}\n`)
-    appFileTransport = null
-  }
+  transports.push(appFileTransport, errorFileTransport)
 }
 
 const logger = winston.createLogger({
@@ -367,7 +358,7 @@ const logger = winston.createLogger({
 })
 
 const spaceLogger = createJsonlLogger({
-  enabled: fileDirReady,
+  enabled: logFileEnabled,
   dirname: logDir,
   filename: 'spaces.jsonl',
   maxSizeEnv: process.env.LOG_SPACE_MAX_SIZE,
@@ -375,7 +366,7 @@ const spaceLogger = createJsonlLogger({
 })
 
 const spaceRawLogger = createJsonlLogger({
-  enabled: fileDirReady && parseBoolean(process.env.LOG_SPACE_RAW_ENABLED, true),
+  enabled: logFileEnabled && parseBoolean(process.env.LOG_SPACE_RAW_ENABLED, true),
   dirname: logDir,
   filename: 'spaces.raw.jsonl',
   maxSizeEnv: process.env.LOG_SPACE_RAW_MAX_SIZE,
