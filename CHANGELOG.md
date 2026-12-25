@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.21.0
+
+- Stop every HTTP request after 30 seconds, so a hung request no longer
+  blocks the queue (#108)
+- Logging (#109):
+  - Remove `*_all.log`; set `LOG_FILE_LEVEL=debug` or `silly` to get the
+    same entries in the main log
+  - `LOG_LEVEL` now sets the console and the main log file; add
+    `LOG_CONSOLE_LEVEL` and `LOG_FILE_LEVEL` to override one of them
+  - Gzip the previous day's log files (`LOG_ZIP_ARCHIVE=false` to disable)
+  - Add optional size rotation, retention and metadata limits
+    (`LOG_*_MAX_SIZE`, `LOG_*_MAX_FILES`, `LOG_META_MAX_LENGTH`); all are
+    off by default, so no log is deleted
+  - Add `LOG_FILE_ENABLED=false` for console-only logging and
+    `LOG_SPACE_RAW_ENABLED=false` to skip `spaces.raw.jsonl`
+  - Stop the app if a log file cannot be written
+- Docker (#110):
+  - Make the image smaller (no `npm`); `bash` is still included
+  - Build the arm64 image faster
+- Publish the Docker image and the npm package from one release workflow,
+  only for version tags on the `release` branch, and only if the tests pass
+
 ## 1.20.1
 
 - Fix the final playlist URL resolution for Space replays
